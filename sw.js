@@ -1,5 +1,5 @@
 /* PocketTeX service worker: makes the app and TeX packages work offline. */
-const VERSION = 'v2';
+const VERSION = 'v3';
 const APP_CACHE = 'pockettex-app-' + VERSION;
 const TEX_CACHE = 'pockettex-texlive';           // kept across app updates
 const TEXLIVE_ORIGIN = 'https://texlive2.swiftlatex.com/';
@@ -52,12 +52,12 @@ async function texFile(path) {
   if (hit) return hit;
   let r;
   try {
-    r = await fetch(TEXLIVE_ORIGIN + path, { mode: 'cors', redirect: 'manual' });
+    r = await fetch(TEXLIVE_ORIGIN + path, { mode: 'cors' });
   } catch (err) {
     return new Response('', { status: 503 }); // offline and not cached
   }
-  // The server answers 301 for "file does not exist"; remember that too.
-  if (r.type === 'opaqueredirect' || r.status === 301 || r.status === 404) {
+  // The server answers 301 (with no new location) for "file does not exist"; remember that too.
+  if (r.status === 301 || r.status === 404) {
     const miss = new Response('', { status: 301, headers: { 'x-missing': '1' } });
     await cache.put(key, miss.clone());
     return miss;

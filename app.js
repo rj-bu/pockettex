@@ -218,7 +218,9 @@ async function initEngine() {
     engine = new TeXEngine();
     await engine.load();
     // TeX packages are requested from ./texlive/ – the service worker caches them for offline use.
-    engine.setTexliveEndpoint(new URL('texlive/', location.href).href);
+    // If the service worker is not active yet (first visit), go straight to the server instead.
+    const viaSW = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+    engine.setTexliveEndpoint(viaSW ? new URL('texlive/', location.href).href : 'https://texlive2.swiftlatex.com/');
     $('#btnCompile').disabled = false;
     status('Ready');
   } catch (e) {
