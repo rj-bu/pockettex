@@ -166,25 +166,39 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
-/* ---------- Engine ---------- */
-// Minimal driver for the SwiftLaTeX pdfTeX worker (replaces PdfTeXEngine.js, which breaks on Safari).
+/* ---------- Engine (BusyTeX: pdfTeX + BibTeX compiled to WebAssembly, packages bundled) ---------- */
+const BT = 'busytex/';
+const ENGINE_ASSETS = {
+  worker: BT + 'busytex_worker.js',
+  js: BT + 'busytex.js',
+  wasm: BT + 'busytex.wasm',
+  basic: BT + 'texlive-basic.js',
+  packages: ['texlive-basic', 'ubuntu-texlive-latex-recommended', 'ubuntu-texlive-latex-extra', 'ubuntu-texlive-science'].map((n) => BT + n + '.js'),
+};
+// Every file the engine needs, so "Prepare for offline" can store them all.
+const ALL_ENGINE_FILES = [ENGINE_ASSETS.worker, BT + 'busytex_pipeline.js', ENGINE_ASSETS.js, ENGINE_ASSETS.wasm,
+  ...ENGINE_ASSETS.packages, ...ENGINE_ASSETS.packages.map((p) => p.replace(/\.js$/, '.data')), 'extras.zip'];
+
 class TeXEngine {
-  constructor() { this.worker = null; this.ready = false; this.pending = null; }
+  constructor() { this.worker = null; this.ready = false; this.pending = null; this.out = []; }
   load() {
     return new Promise((resolve, reject) => {
-      this.ready = false;
-      const w = new Worker('swiftlatexpdftex.js');
+      const abs = (p) => new URL(p, location.href).href;
+      const w = new Worker(ENGINE_ASSETS.worker);
       this.worker = w;
-      w.onmessage = (ev) => {
-        const d = ev.data || {};
-        if (!this.ready) {
-          if (d.result === 'ok') { this.ready = true; resolve(); }
-          else reject(new Error('Engine failed to start'));
+      w.onmessage = ({ data }) => {
+        if (data.print !== undefined) { this.out.push(data.print); return; }
+        if (data.initialized !== undefined) { this.ready = true; resolve(); return; }
+        if (data.exception) {
+          const err = new Error(data.exception);
+          if (!this.ready) reject(err);
+          if (this.pending) { this.pending.reject(err); this.pending = null; }
           return;
         }
-        if (d.cmd === 'compile' && this.pending) {
+        if (data.exit_code !== undefined && this.pending) {
           const p = this.pending; this.pending = null;
-          p.resolve({ status: d.status, log: d.log || '', pdf: d.result === 'ok' && d.pdf ? new Uint8Array(d.pdf) : null });
+          const ok = data.exit_code === 0 && data.pdf && data.pdf.length > 0;
+          p.resolve({ status: ok ? 0 : 1, pdf: ok ? data.pdf : null, log: cleanLog(data, this.out) });
         }
       };
       w.onerror = (e) => {
@@ -193,34 +207,92 @@ class TeXEngine {
         if (this.pending) { this.pending.reject(err); this.pending = null; }
         this.ready = false;
       };
+      w.postMessage({
+        busytex_js: abs(ENGINE_ASSETS.js), busytex_wasm: abs(ENGINE_ASSETS.wasm),
+        texmf_local: ['./texmf'],
+        preload_data_packages_js: [abs(ENGINE_ASSETS.basic)],
+        data_packages_js: ENGINE_ASSETS.packages.map(abs),
+        preload: true,
+      });
     });
   }
   isReady() { return this.ready && !this.pending; }
-  post(msg) { if (!this.worker) throw new Error('Engine not loaded'); this.worker.postMessage(msg); }
-  setTexliveEndpoint(url) { this.post({ cmd: 'settexliveurl', url }); }
-  flushCache() { this.post({ cmd: 'flushcache' }); }
-  makeMemFSFolder(dir) { if (dir && dir !== '/') this.post({ cmd: 'mkdir', url: dir }); }
-  writeMemFSFile(name, src) { this.post({ cmd: 'writefile', url: name, src }); }
-  setEngineMainFile(name) { this.post({ cmd: 'setmainfile', url: name }); }
-  compileLaTeX() {
+  compile(files, main) {
     return new Promise((resolve, reject) => {
+      this.out = [];
       this.pending = { resolve, reject };
-      this.post({ cmd: 'compilelatex' });
+      this.worker.postMessage({ files, main_tex_path: main, bibtex: null, verbose: 'silent', driver: 'pdftex_bibtex8', data_packages_js: null });
     });
   }
 }
 
+// Show the useful part of the log: the LaTeX log of the last run, with errors first.
+function cleanLog(data, out) {
+  const runs = data.logs || [];
+  const last = runs[runs.length - 1] || {};
+  const tex = runs.filter((r) => /pdflatex/.test(String(r.cmd)) && r.log).pop() || last;
+  const errors = (tex.log || '').split('\n').reduce((acc, line, i, arr) => {
+    if (line.startsWith('!')) acc.push(arr.slice(i, i + 4).join('\n'));
+    return acc;
+  }, []);
+  let s = '';
+  if (errors.length) s += 'ERRORS\n======\n' + errors.join('\n\n') + '\n\n';
+  s += (tex.log || '') + '\n\n';
+  if (tex.stdout) s += 'OUTPUT\n======\n' + tex.stdout + '\n';
+  if (runs.some((r) => /bibtex/.test(String(r.cmd)))) {
+    const b = runs.find((r) => /bibtex/.test(String(r.cmd)));
+    s += '\nBIBTEX\n======\n' + (b.stdout || '') + '\n';
+  }
+  if (!s.trim()) s = out.join('\n') || data.log || '';
+  return s;
+}
+
+// Font substitutions: the bundled TeX Live lacks Times/Helvetica/Courier and the cm-super fonts,
+// so map them to the (bundled, scalable) Latin Modern fonts. Files in the project folder win.
+const FONT_FIX = (() => {
+  const shapes = ['m/n', 'm/it', 'm/sl', 'm/sc', 'b/n', 'b/it', 'b/sl', 'b/sc', 'bx/n', 'bx/it', 'bx/sl', 'bx/sc'];
+  const fd = (enc, fam, to) => {
+    let t = `\\ProvidesFile{${enc.toLowerCase()}${fam}.fd}[PocketTeX substitution]\n\\DeclareFontFamily{${enc}}{${fam}}{}\n`;
+    for (const sh of shapes) {
+      const [ser, shp] = sh.split('/');
+      t += `\\DeclareFontShape{${enc}}{${fam}}{${ser}}{${shp}}{<->ssub * ${to}/${ser}/${shp}}{}\n`;
+    }
+    return t;
+  };
+  const files = [];
+  const map = { ptm: 'lmr', phv: 'lmss', pcr: 'lmtt', cmr: 'lmr', cmss: 'lmss', cmtt: 'lmtt' };
+  for (const [fam, to] of Object.entries(map)) {
+    for (const enc of ['OT1', 'T1', 'TS1']) {
+      if (enc === 'OT1' && fam.startsWith('cm')) continue; // plain Computer Modern is bundled
+      files.push({ path: `${enc.toLowerCase()}${fam}.fd`, contents: fd(enc, fam, to) });
+    }
+  }
+  return files;
+})();
+
+// Extra packages not in the bundled TeX Live (TikZ/PGF, IEEEtran), built by the deploy workflow.
+let extraFiles = null;
+async function loadExtras() {
+  if (extraFiles) return extraFiles;
+  extraFiles = [];
+  try {
+    const r = await fetch('extras.zip');
+    if (!r.ok) return extraFiles;
+    const zip = await JSZip.loadAsync(await r.arrayBuffer());
+    for (const z of Object.values(zip.files)) {
+      if (!z.dir) extraFiles.push({ path: 'texmf/' + z.name, contents: await z.async('uint8array') });
+    }
+  } catch (e) { console.warn('extras', e); }
+  return extraFiles;
+}
+
 async function initEngine() {
   try {
-    status('Starting TeX engine…');
+    status('Starting TeX engine (first time can take a minute)…');
     $('#btnCompile').disabled = true;
     if (engine && engine.worker) engine.worker.terminate();
     engine = new TeXEngine();
-    await engine.load();
-    // TeX packages are requested from ./texlive/ – the service worker caches them for offline use.
-    // If the service worker is not active yet (first visit), go straight to the server instead.
-    const viaSW = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
-    engine.setTexliveEndpoint(viaSW ? new URL('texlive/', location.href).href : 'https://texlive2.swiftlatex.com/');
+    await Promise.all([engine.load(), loadExtras()]);
     $('#btnCompile').disabled = false;
     status('Ready');
   } catch (e) {
@@ -229,31 +301,18 @@ async function initEngine() {
   }
 }
 
-function needsAnotherPass(log) {
-  return /Rerun to get|There were undefined references|Label\(s\) may have changed|Citation .* undefined/.test(log);
-}
-
-async function compileFiles(files, main, maxPasses = 3) {
-  engine.flushCache(); // clears the work folder from the previous project
-  const dirs = new Set();
-  for (const path of Object.keys(files)) {
-    const parts = path.split('/'); parts.pop();
-    let acc = '';
-    for (const d of parts) { acc = acc ? acc + '/' + d : d; dirs.add(acc); }
+async function compileFiles(files, main) {
+  status('Compiling…');
+  const list = Object.entries(files).map(([path, contents]) => ({ path, contents }));
+  // Use the scalable Latin Modern fonts (the bundled TeX Live lacks the cm-super fonts).
+  // Added on the same line as the first line, so error line numbers stay correct.
+  const m = list.find((f) => f.path === main);
+  if (m && typeof m.contents === 'string' && !/\\usepackage(\[[^\]]*\])?\{lmodern\}/.test(m.contents)) {
+    m.contents = '\\RequirePackage{lmodern}' + m.contents;
   }
-  [...dirs].sort().forEach((d) => engine.makeMemFSFolder(d));
-  for (const [path, data] of Object.entries(files)) engine.writeMemFSFile(path, data);
-  engine.setEngineMainFile(main);
-  let r;
-  const hasBib = Object.keys(files).some((f) => /\.bib$/i.test(f));
-  for (let pass = 1; pass <= maxPasses; pass++) {
-    status(`Compiling (pass ${pass})…`);
-    r = await engine.compileLaTeX();
-    if (r.status !== 0) break;
-    // The engine runs BibTeX after each pass, so a bibliography needs at least 2 passes.
-    if (!(needsAnotherPass(r.log) || (hasBib && pass === 1))) break;
-  }
-  return r;
+  const names = new Set(list.map((f) => f.path));
+  const fixes = FONT_FIX.filter((f) => !names.has(f.path));
+  return engine.compile(list.concat(fixes, await loadExtras()), main);
 }
 
 async function compile() {
@@ -370,23 +429,30 @@ $('#zipInput').onchange = async (e) => {
 // Compiling the templates once while online makes the service worker store every TeX file they use.
 $('#btnWarm').onclick = async () => {
   if (!navigator.onLine) return alert('Connect to the internet first.');
-  if (!engine || !engine.isReady()) return alert('Engine is still loading.');
   const btn = $('#btnWarm'); btn.disabled = true;
+  const info = $('#offlineInfo');
   try {
-    for (const kind of ['ieee', 'beamer', 'blank']) {
-      $('#offlineInfo').textContent = `Downloading packages for: ${TEMPLATES[kind].name}…`;
-      const t = TEMPLATES[kind];
-      await compileFiles(t.files, t.main, 2);
+    let i = 0;
+    for (const f of ALL_ENGINE_FILES) {
+      info.textContent = `Downloading engine files ${++i}/${ALL_ENGINE_FILES.length}: ${f.split('/').pop()}…`;
+      const r = await fetch(f, { cache: 'reload' });
+      if (!r.ok && f !== 'extras.zip') throw new Error(`${f}: HTTP ${r.status}`);
+      await r.arrayBuffer();
+    }
+    if (engine && engine.isReady()) {
+      for (const kind of ['ieee', 'beamer']) {
+        info.textContent = `Test-compiling: ${TEMPLATES[kind].name}…`;
+        const r = await compileFiles(TEMPLATES[kind].files, TEMPLATES[kind].main);
+        if (r.status !== 0) { $('#logView').textContent = r.log; throw new Error(`${TEMPLATES[kind].name} did not compile – see Log`); }
+      }
     }
     localStorage.setItem('warmed', new Date().toISOString());
-    $('#offlineInfo').textContent = 'Done. Turn on Airplane Mode and try compiling to confirm it works.';
+    info.textContent = 'Done. Turn on Airplane Mode and try compiling to confirm it works.';
   } catch (e) {
-    $('#offlineInfo').textContent = 'Failed: ' + e.message;
+    info.textContent = 'Failed: ' + e.message;
   } finally {
     btn.disabled = false; status('Ready');
-    // Restore the open project's files in the engine on next compile (compile() rewrites them anyway).
   }
-  updateOfflineInfo(true);
 };
 async function updateOfflineInfo(keepText) {
   let txt = '';

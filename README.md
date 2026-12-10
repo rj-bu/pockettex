@@ -1,6 +1,6 @@
 # PocketTeX – offline LaTeX editor for iPad
 
-An Overleaf-style editor that compiles LaTeX **on your iPad**, with no internet connection, using pdfTeX compiled to WebAssembly (SwiftLaTeX).
+An Overleaf-style editor that compiles LaTeX **on your iPad**, with no internet connection, using pdfTeX + BibTeX compiled to WebAssembly (BusyTeX, TeX Live 2023). The TeX packages are bundled with the app (~230 MB), so no package server is needed.
 
 ## One-time setup (≈10 minutes)
 
@@ -23,9 +23,10 @@ An Overleaf-style editor that compiles LaTeX **on your iPad**, with no internet 
 
 ## Good to know
 - **Back up regularly** with *Export project*. iPadOS can clear website storage if the app goes unused for weeks.
-- **New packages:** a package your templates don't use is downloaded the first time you compile a document that needs it, so do that once while online.
+- **Packages included:** LaTeX base + recommended + extra + science collections, plus TikZ/PGF and IEEEtran. Packages outside these can be added by putting their `.sty` files in your project.
+- **Fonts:** documents use Latin Modern (looks like the standard LaTeX font). Times/Helvetica are not bundled, so IEEE papers render in Latin Modern instead of Times – fine for drafting; compile the final submission version in Overleaf or on a computer.
 - **Python code in slides:** use `listings` with `\begin{frame}[fragile]`. `minted` cannot work offline, because it needs Python while compiling.
-- Engine: pdfLaTeX + BibTeX. XeLaTeX/LuaLaTeX and `biber` are not included.
+- Engine: pdfLaTeX + BibTeX. `biber` (biblatex's default backend) is not available; use `\usepackage[backend=bibtex]{biblatex}` or plain BibTeX.
 
 ## Updating the app
 Edit files in the repo and commit; the site rebuilds automatically. Bump `VERSION` in `sw.js` so the iPad picks up the change. It then updates the next time you open the app online.
