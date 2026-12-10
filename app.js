@@ -167,18 +167,63 @@ function download(blob, name) {
 }
 
 /* ---------- Engine ---------- */
+// Minimal driver for the SwiftLaTeX pdfTeX worker (replaces PdfTeXEngine.js, which breaks on Safari).
+class TeXEngine {
+  constructor() { this.worker = null; this.ready = false; this.pending = null; }
+  load() {
+    return new Promise((resolve, reject) => {
+      this.ready = false;
+      const w = new Worker('swiftlatexpdftex.js');
+      this.worker = w;
+      w.onmessage = (ev) => {
+        const d = ev.data || {};
+        if (!this.ready) {
+          if (d.result === 'ok') { this.ready = true; resolve(); }
+          else reject(new Error('Engine failed to start'));
+          return;
+        }
+        if (d.cmd === 'compile' && this.pending) {
+          const p = this.pending; this.pending = null;
+          p.resolve({ status: d.status, log: d.log || '', pdf: d.result === 'ok' && d.pdf ? new Uint8Array(d.pdf) : null });
+        }
+      };
+      w.onerror = (e) => {
+        const err = new Error('TeX engine crashed' + (e.message ? ': ' + e.message : ''));
+        if (!this.ready) reject(err);
+        if (this.pending) { this.pending.reject(err); this.pending = null; }
+        this.ready = false;
+      };
+    });
+  }
+  isReady() { return this.ready && !this.pending; }
+  post(msg) { if (!this.worker) throw new Error('Engine not loaded'); this.worker.postMessage(msg); }
+  setTexliveEndpoint(url) { this.post({ cmd: 'settexliveurl', url }); }
+  flushCache() { this.post({ cmd: 'flushcache' }); }
+  makeMemFSFolder(dir) { if (dir && dir !== '/') this.post({ cmd: 'mkdir', url: dir }); }
+  writeMemFSFile(name, src) { this.post({ cmd: 'writefile', url: name, src }); }
+  setEngineMainFile(name) { this.post({ cmd: 'setmainfile', url: name }); }
+  compileLaTeX() {
+    return new Promise((resolve, reject) => {
+      this.pending = { resolve, reject };
+      this.post({ cmd: 'compilelatex' });
+    });
+  }
+}
+
 async function initEngine() {
   try {
     status('Starting TeX engine…');
-    engine = new exports.PdfTeXEngine();
-    await engine.loadEngine();
+    $('#btnCompile').disabled = true;
+    if (engine && engine.worker) engine.worker.terminate();
+    engine = new TeXEngine();
+    await engine.load();
     // TeX packages are requested from ./texlive/ – the service worker caches them for offline use.
     engine.setTexliveEndpoint(new URL('texlive/', location.href).href);
     $('#btnCompile').disabled = false;
     status('Ready');
   } catch (e) {
     console.error(e);
-    status('Engine failed to load', true);
+    status('Engine failed to load: ' + e.message, true);
   }
 }
 
@@ -228,6 +273,7 @@ async function compile() {
   } catch (e) {
     console.error(e);
     status('Compile failed: ' + e.message, true);
+    if (!engine.ready) await initEngine();
   } finally {
     $('#btnCompile').disabled = false;
   }

@@ -1,5 +1,5 @@
 /* PocketTeX service worker: makes the app and TeX packages work offline. */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const APP_CACHE = 'pockettex-app-' + VERSION;
 const TEX_CACHE = 'pockettex-texlive';           // kept across app updates
 const TEXLIVE_ORIGIN = 'https://texlive2.swiftlatex.com/';
@@ -7,7 +7,7 @@ const TEXLIVE_ORIGIN = 'https://texlive2.swiftlatex.com/';
 const APP_FILES = [
   './', 'index.html', 'style.css', 'app.js', 'templates.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png',
-  'PdfTeXEngine.js', 'swiftlatexpdftex.js', 'swiftlatexpdftex.wasm',
+  'swiftlatexpdftex.js', 'swiftlatexpdftex.wasm',
   'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/jszip.min.js',
 ];
 
