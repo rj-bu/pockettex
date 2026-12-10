@@ -1,0 +1,52 @@
+
+name: Build and deploy PocketTeX
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the SwiftLaTeX pdfTeX engine (WebAssembly)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/engine && cd /tmp/engine
+          gh release download --repo SwiftLaTeX/SwiftLaTeX --pattern '*' || true
+          for z in *.zip; do [ -f "$z" ] && unzip -o -q "$z" -d unz || true; done
+          for f in PdfTeXEngine.js swiftlatexpdftex.js swiftlatexpdftex.wasm; do
+            src=$(find /tmp/engine -name "$f" | head -1)
+            if [ -z "$src" ]; then echo "Missing $f in SwiftLaTeX release"; ls -R /tmp/engine; exit 1; fi
+            cp "$src" "$GITHUB_WORKSPACE/$f"
+          done
+          ls -la "$GITHUB_WORKSPACE"
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
