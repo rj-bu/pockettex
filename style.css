@@ -1,0 +1,34 @@
+:root{--bg:#1e1f22;--panel:#26282c;--line:#3a3d42;--fg:#e6e6e6;--mute:#9aa0a6;--acc:#3fa66b;--err:#e5534b}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -apple-system,system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+header{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+.spacer{flex:1}
+button{background:#33363b;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+button:disabled{opacity:.45}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+#projName{font-weight:600}
+.status{color:var(--mute);font-size:13px}
+.status.err{color:var(--err)}
+main{flex:1;display:grid;min-height:0}
+main.split{grid-template-columns:170px 1fr 1fr}
+main.edit{grid-template-columns:170px 1fr 0}
+main.view{grid-template-columns:0 0 1fr}
+main>section{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-right:1px solid var(--line)}
+.paneHead{display:flex;align-items:center;gap:6px;padding:6px 8px;font-size:13px;color:var(--mute);border-bottom:1px solid var(--line)}
+.paneHead span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
+.paneHead button{padding:3px 8px;font-size:13px}
+#fileList,#projList{list-style:none;margin:0;padding:0;overflow:auto}
+#fileList li{padding:8px 10px;cursor:pointer;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#fileList li.active{background:#34373d}
+#fileList li.main::after{content:" ★";color:#e3b341}
+#editor{flex:1;width:100%;resize:none;border:0;outline:0;padding:12px;background:var(--bg);color:var(--fg);font:14px/1.5 ui-monospace,Menlo,monospace;tab-size:2;white-space:pre;overflow:auto}
+#pdfView{flex:1;overflow:auto;background:#525659;padding:10px;text-align:center}
+#pdfView canvas{display:block;margin:0 auto 10px;box-shadow:0 2px 8px #0008;max-width:none}
+#logView{flex:1;overflow:auto;margin:0;padding:10px;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;background:#111}
+.hint{color:var(--mute);font-size:13px}
+dialog{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:14px;width:min(520px,92vw)}
+dialog::backdrop{background:#0009}
+#projList li{display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px solid var(--line)}
+#projList li span{flex:1;cursor:pointer}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}

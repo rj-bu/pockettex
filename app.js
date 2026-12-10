@@ -1,0 +1,372 @@
+'use strict';
+/* PocketTeX – offline LaTeX editor for iPad (PWA). */
+
+const $ = (s) => document.querySelector(s);
+const TEXT_EXT = /\.(tex|bib|sty|cls|bst|txt|md|csv|dat|py|tikz|def|cfg)$/i;
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+
+/* ---------- Storage (IndexedDB) ---------- */
+const db = {
+  _p: null,
+  open() {
+    return this._p ||= new Promise((res, rej) => {
+      const r = indexedDB.open('pockettex', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('projects', { keyPath: 'id' });
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  },
+  async tx(mode, fn) {
+    const d = await this.open();
+    return new Promise((res, rej) => {
+      const t = d.transaction('projects', mode);
+      const out = fn(t.objectStore('projects'));
+      t.oncomplete = () => res(out && out.result);
+      t.onerror = () => rej(t.error);
+    });
+  },
+  all() { return this.tx('readonly', (s) => s.getAll()); },
+  get(id) { return this.tx('readonly', (s) => s.get(id)); },
+  put(p) { return this.tx('readwrite', (s) => s.put(p)); },
+  del(id) { return this.tx('readwrite', (s) => s.delete(id)); },
+};
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+/* ---------- State ---------- */
+let project = null;   // {id, name, main, files: {path: string | Uint8Array}, updated}
+let curFile = null;
+let engine = null;
+let lastPdf = null;
+let zoom = 1.3;
+let saveTimer = null;
+
+const status = (msg, err = false) => { const s = $('#status'); s.textContent = msg; s.classList.toggle('err', err); };
+
+function newProject(kind) {
+  const t = TEMPLATES[kind];
+  return { id: crypto.randomUUID(), name: t.name, main: t.main, files: { ...t.files }, updated: Date.now() };
+}
+
+async function openProject(p) {
+  project = p;
+  localStorage.setItem('lastProject', p.id);
+  $('#projName').textContent = p.name;
+  selectFile(p.files[p.main] !== undefined ? p.main : Object.keys(p.files)[0]);
+  renderFiles();
+  lastPdf = null;
+  $('#pdfView').innerHTML = '<p class="hint">Press Compile to see your PDF.</p>';
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 600);
+}
+async function saveNow() {
+  clearTimeout(saveTimer);
+  if (!project) return;
+  project.updated = Date.now();
+  await db.put(project);
+}
+
+/* ---------- Files pane ---------- */
+function renderFiles() {
+  const ul = $('#fileList');
+  ul.innerHTML = '';
+  for (const f of Object.keys(project.files).sort()) {
+    const li = document.createElement('li');
+    li.textContent = f;
+    li.classList.toggle('active', f === curFile);
+    li.classList.toggle('main', f === project.main);
+    li.onclick = () => { selectFile(f); renderFiles(); };
+    ul.appendChild(li);
+  }
+}
+function selectFile(f) {
+  curFile = f;
+  $('#curFile').textContent = f || '—';
+  const ed = $('#editor');
+  const v = project.files[f];
+  if (typeof v === 'string') { ed.value = v; ed.disabled = false; }
+  else { ed.value = v ? `[binary file, ${v.length} bytes]` : ''; ed.disabled = true; }
+}
+
+$('#editor').addEventListener('input', (e) => {
+  if (curFile && typeof project.files[curFile] === 'string') {
+    project.files[curFile] = e.target.value;
+    scheduleSave();
+  }
+});
+// Tab key inserts spaces; Cmd/Ctrl+S or Cmd+Enter compiles.
+$('#editor').addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    document.execCommand('insertText', false, '  ');
+  } else if ((e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'Enter')) {
+    e.preventDefault();
+    compile();
+  }
+});
+
+$('#btnNewFile').onclick = () => {
+  const name = prompt('File name (e.g. sections/intro.tex)');
+  if (!name || project.files[name] !== undefined) return;
+  project.files[name] = '';
+  selectFile(name); renderFiles(); scheduleSave();
+};
+$('#btnDelFile').onclick = () => {
+  if (!curFile || curFile === project.main) return alert('Cannot delete the main file.');
+  if (!confirm(`Delete ${curFile}?`)) return;
+  delete project.files[curFile];
+  selectFile(project.main); renderFiles(); scheduleSave();
+};
+$('#btnSetMain').onclick = () => {
+  if (!/\.tex$/i.test(curFile)) return alert('Main file must be a .tex file.');
+  project.main = curFile; renderFiles(); scheduleSave();
+};
+$('#btnImport').onclick = () => $('#fileInput').click();
+$('#fileInput').onchange = async (e) => {
+  for (const file of e.target.files) {
+    if (/\.zip$/i.test(file.name)) await mergeZip(file, project);
+    else project.files[file.name] = await readFile(file);
+  }
+  e.target.value = '';
+  renderFiles(); await saveNow();
+};
+async function readFile(file) {
+  return TEXT_EXT.test(file.name) ? await file.text() : new Uint8Array(await file.arrayBuffer());
+}
+
+/* ---------- Zip import / export ---------- */
+async function mergeZip(file, p) {
+  const zip = await JSZip.loadAsync(file);
+  const entries = Object.values(zip.files).filter((z) => !z.dir && !z.name.startsWith('__MACOSX') && !/(^|\/)\./.test(z.name));
+  // Strip a single top-level folder if everything lives inside one.
+  const tops = new Set(entries.map((z) => z.name.split('/')[0]));
+  const strip = tops.size === 1 && entries.every((z) => z.name.includes('/')) ? [...tops][0].length + 1 : 0;
+  for (const z of entries) {
+    const path = z.name.slice(strip);
+    p.files[path] = TEXT_EXT.test(path) ? await z.async('string') : await z.async('uint8array');
+  }
+  return p;
+}
+async function exportZip() {
+  await saveNow();
+  const zip = new JSZip();
+  for (const [k, v] of Object.entries(project.files)) zip.file(k, v);
+  if (lastPdf) zip.file(project.main.replace(/\.tex$/i, '.pdf'), lastPdf);
+  const blob = await zip.generateAsync({ type: 'blob' });
+  download(blob, `${safeName(project.name)}.zip`);
+}
+const safeName = (s) => s.replace(/[^\w\- ]+/g, '').trim() || 'project';
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+/* ---------- Engine ---------- */
+async function initEngine() {
+  try {
+    status('Starting TeX engine…');
+    engine = new exports.PdfTeXEngine();
+    await engine.loadEngine();
+    // TeX packages are requested from ./texlive/ – the service worker caches them for offline use.
+    engine.setTexliveEndpoint(new URL('texlive/', location.href).href);
+    $('#btnCompile').disabled = false;
+    status('Ready');
+  } catch (e) {
+    console.error(e);
+    status('Engine failed to load', true);
+  }
+}
+
+function needsAnotherPass(log) {
+  return /Rerun to get|There were undefined references|Label\(s\) may have changed|Citation .* undefined/.test(log);
+}
+
+async function compileFiles(files, main, maxPasses = 3) {
+  engine.flushCache(); // clears the work folder from the previous project
+  const dirs = new Set();
+  for (const path of Object.keys(files)) {
+    const parts = path.split('/'); parts.pop();
+    let acc = '';
+    for (const d of parts) { acc = acc ? acc + '/' + d : d; dirs.add(acc); }
+  }
+  [...dirs].sort().forEach((d) => engine.makeMemFSFolder(d));
+  for (const [path, data] of Object.entries(files)) engine.writeMemFSFile(path, data);
+  engine.setEngineMainFile(main);
+  let r;
+  const hasBib = Object.keys(files).some((f) => /\.bib$/i.test(f));
+  for (let pass = 1; pass <= maxPasses; pass++) {
+    status(`Compiling (pass ${pass})…`);
+    r = await engine.compileLaTeX();
+    if (r.status !== 0) break;
+    // The engine runs BibTeX after each pass, so a bibliography needs at least 2 passes.
+    if (!(needsAnotherPass(r.log) || (hasBib && pass === 1))) break;
+  }
+  return r;
+}
+
+async function compile() {
+  if (!engine || !engine.isReady()) return;
+  await saveNow();
+  $('#btnCompile').disabled = true;
+  const t0 = performance.now();
+  try {
+    const r = await compileFiles(project.files, project.main);
+    $('#logView').textContent = r.log || '';
+    if (r.status === 0 && r.pdf) {
+      lastPdf = r.pdf;
+      await renderPdf(r.pdf);
+      status(`Compiled in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    } else {
+      status('Errors – see Log', true);
+      showLog(true);
+    }
+  } catch (e) {
+    console.error(e);
+    status('Compile failed: ' + e.message, true);
+  } finally {
+    $('#btnCompile').disabled = false;
+  }
+}
+
+/* ---------- PDF preview ---------- */
+async function renderPdf(bytes) {
+  const view = $('#pdfView');
+  const scrollRatio = view.scrollTop / (view.scrollHeight || 1);
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  const frag = document.createDocumentFragment();
+  const dpr = window.devicePixelRatio || 1;
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const vp = page.getViewport({ scale: zoom * dpr });
+    const c = document.createElement('canvas');
+    c.width = vp.width; c.height = vp.height;
+    c.style.width = vp.width / dpr + 'px';
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    frag.appendChild(c);
+  }
+  view.innerHTML = '';
+  view.appendChild(frag);
+  view.scrollTop = scrollRatio * view.scrollHeight;
+  showLog(false);
+}
+function showLog(on) {
+  $('#logView').hidden = !on;
+  $('#pdfView').hidden = on;
+  $('#btnLog').textContent = on ? 'PDF' : 'Log';
+}
+$('#btnLog').onclick = () => showLog($('#logView').hidden);
+$('#btnZoomIn').onclick = () => { zoom *= 1.2; lastPdf && renderPdf(lastPdf); };
+$('#btnZoomOut').onclick = () => { zoom /= 1.2; lastPdf && renderPdf(lastPdf); };
+$('#btnPdf').onclick = () => lastPdf ? download(new Blob([lastPdf], { type: 'application/pdf' }), project.main.replace(/\.tex$/i, '.pdf')) : alert('Compile first.');
+$('#btnCompile').onclick = compile;
+const layouts = ['split', 'edit', 'view'];
+$('#btnLayout').onclick = () => {
+  const m = $('#main');
+  const next = layouts[(layouts.indexOf(m.className) + 1) % layouts.length];
+  m.className = next;
+};
+
+/* ---------- Projects dialog ---------- */
+async function renderProjects() {
+  const ul = $('#projList');
+  ul.innerHTML = '';
+  const all = (await db.all()).sort((a, b) => b.updated - a.updated);
+  for (const p of all) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = p.name + (project && p.id === project.id ? '  (open)' : '');
+    name.onclick = async () => { await saveNow(); await openProject(p); $('#projDialog').close(); };
+    const ren = document.createElement('button'); ren.textContent = 'Rename';
+    ren.onclick = async () => {
+      const n = prompt('Project name', p.name); if (!n) return;
+      p.name = n; await db.put(p);
+      if (project && project.id === p.id) { project.name = n; $('#projName').textContent = n; }
+      renderProjects();
+    };
+    const del = document.createElement('button'); del.textContent = 'Delete';
+    del.onclick = async () => {
+      if (!confirm(`Delete "${p.name}"? Export it first if you need a backup.`)) return;
+      await db.del(p.id);
+      if (project && project.id === p.id) { const rest = await db.all(); await openProject(rest[0] || await create('blank')); }
+      renderProjects();
+    };
+    li.append(name, ren, del);
+    ul.appendChild(li);
+  }
+  updateOfflineInfo();
+}
+async function create(kind) { const p = newProject(kind); await db.put(p); return p; }
+$('#btnProjects').onclick = async () => { await saveNow(); await renderProjects(); $('#projDialog').showModal(); };
+$('#btnCloseDlg').onclick = () => $('#projDialog').close();
+document.querySelectorAll('[data-new]').forEach((b) => b.onclick = async () => {
+  await saveNow(); await openProject(await create(b.dataset.new)); $('#projDialog').close();
+});
+$('#btnExport').onclick = exportZip;
+$('#btnImportZip').onclick = () => $('#zipInput').click();
+$('#zipInput').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const p = { id: crypto.randomUUID(), name: f.name.replace(/\.zip$/i, ''), main: 'main.tex', files: {}, updated: Date.now() };
+  await mergeZip(f, p);
+  const texs = Object.keys(p.files).filter((k) => /\.tex$/i.test(k));
+  p.main = texs.find((k) => /\\documentclass/.test(p.files[k])) || texs[0] || 'main.tex';
+  await db.put(p); await openProject(p);
+  e.target.value = ''; $('#projDialog').close();
+};
+
+/* ---------- Offline preparation ---------- */
+// Compiling the templates once while online makes the service worker store every TeX file they use.
+$('#btnWarm').onclick = async () => {
+  if (!navigator.onLine) return alert('Connect to the internet first.');
+  if (!engine || !engine.isReady()) return alert('Engine is still loading.');
+  const btn = $('#btnWarm'); btn.disabled = true;
+  try {
+    for (const kind of ['ieee', 'beamer', 'blank']) {
+      $('#offlineInfo').textContent = `Downloading packages for: ${TEMPLATES[kind].name}…`;
+      const t = TEMPLATES[kind];
+      await compileFiles(t.files, t.main, 2);
+    }
+    localStorage.setItem('warmed', new Date().toISOString());
+    $('#offlineInfo').textContent = 'Done. Turn on Airplane Mode and try compiling to confirm it works.';
+  } catch (e) {
+    $('#offlineInfo').textContent = 'Failed: ' + e.message;
+  } finally {
+    btn.disabled = false; status('Ready');
+    // Restore the open project's files in the engine on next compile (compile() rewrites them anyway).
+  }
+  updateOfflineInfo(true);
+};
+async function updateOfflineInfo(keepText) {
+  let txt = '';
+  const w = localStorage.getItem('warmed');
+  txt += w ? `Prepared for offline on ${new Date(w).toLocaleString()}. ` : 'Not yet prepared for offline use. ';
+  if (navigator.storage && navigator.storage.estimate) {
+    const e = await navigator.storage.estimate();
+    txt += `Storage used: ${(e.usage / 1048576).toFixed(0)} MB.`;
+  }
+  if (!keepText) $('#offlineInfo').textContent = txt;
+}
+
+/* ---------- Boot ---------- */
+(async function boot() {
+  if ('serviceWorker' in navigator) {
+    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn('SW failed', e); }
+    // The engine's download worker must be controlled by the service worker, so wait for it.
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((r) => {
+        navigator.serviceWorker.addEventListener('controllerchange', r, { once: true });
+        setTimeout(r, 4000);
+      });
+    }
+  }
+  const all = await db.all();
+  const last = all.find((p) => p.id === localStorage.getItem('lastProject'));
+  await openProject(last || all[0] || await create('ieee'));
+  await initEngine();
+})();
+window.addEventListener('pagehide', saveNow);
+document.addEventListener('visibilitychange', () => document.hidden && saveNow());

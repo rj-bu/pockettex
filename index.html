@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PocketTeX</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PocketTeX">
+<link rel="apple-touch-icon" href="icon-512.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="btnProjects" title="Projects">☰</button>
+  <span id="projName">PocketTeX</span>
+  <span id="status" class="status">Loading…</span>
+  <div class="spacer"></div>
+  <button id="btnCompile" class="primary" disabled>▶ Compile</button>
+  <button id="btnPdf" title="Download PDF">PDF ⇩</button>
+  <button id="btnLayout" title="Switch layout">⇆</button>
+</header>
+
+<main id="main" class="split">
+  <section id="filesPane">
+    <div class="paneHead">Files
+      <button id="btnNewFile" title="New file">＋</button>
+      <button id="btnImport" title="Import files / .zip">⇧</button>
+    </div>
+    <ul id="fileList"></ul>
+    <input id="fileInput" type="file" multiple hidden>
+  </section>
+  <section id="editorPane">
+    <div class="paneHead"><span id="curFile">—</span>
+      <button id="btnSetMain" title="Set as main file">★ main</button>
+      <button id="btnDelFile" title="Delete file">🗑</button>
+    </div>
+    <textarea id="editor" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"></textarea>
+  </section>
+  <section id="previewPane">
+    <div class="paneHead">Preview
+      <button id="btnZoomOut">−</button><button id="btnZoomIn">＋</button>
+      <button id="btnLog">Log</button>
+    </div>
+    <div id="pdfView"><p class="hint">Press Compile to see your PDF.</p></div>
+    <pre id="logView" hidden></pre>
+  </section>
+</main>
+
+<dialog id="projDialog">
+  <h3>Projects</h3>
+  <ul id="projList"></ul>
+  <div class="row">
+    <button data-new="ieee">New IEEE paper</button>
+    <button data-new="beamer">New Beamer + Python</button>
+    <button data-new="blank">New blank</button>
+  </div>
+  <div class="row">
+    <button id="btnExport">Export project (.zip)</button>
+    <button id="btnImportZip">Import project (.zip)</button>
+    <input id="zipInput" type="file" accept=".zip,application/zip" hidden>
+  </div>
+  <div class="row">
+    <button id="btnWarm">Prepare for offline use</button>
+  </div>
+  <p id="offlineInfo" class="hint"></p>
+  <div class="row"><button id="btnCloseDlg" class="primary">Close</button></div>
+</dialog>
+
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="PdfTeXEngine.js"></script>
+<script src="templates.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
