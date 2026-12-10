@@ -54,7 +54,7 @@ jobs:
           }
           ctan pgf.tds.zip install/graphics/pgf/base/pgf.tds.zip
           ctan IEEEtran.zip macros/latex/contrib/IEEEtran.zip
-          ctan tikzfill.zip macros/latex/contrib/tikzfill.zip
+          ctan tikzfill.zip graphics/pgf/contrib/tikzfill.zip
           mkdir -p texmf-dist && unzip -q -o pgf.tds.zip -d texmf-dist
           unzip -q -o IEEEtran.zip -d ieee
           mkdir -p texmf-dist/tex/latex/IEEEtran texmf-dist/bibtex/bst/IEEEtran
